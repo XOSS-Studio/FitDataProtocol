@@ -133,7 +133,7 @@ open class DeviceSettingsMessage: FitMessage {
     
     /// BLE Auto upload Enabled
     @FitField(base: BaseTypeData(type: .enumtype, resolution: Resolution(scale: 1.0, offset: 0.0)),
-              fieldNumber: 80)
+              fieldNumber: 86)
     private(set) public var bleAutoUploadEnabled: Bool?
     
     /// Auto Sync Frequency

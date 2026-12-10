@@ -89,3 +89,53 @@ public extension SourceType {
         }
     }
 }
+
+/// FIT BLE Device Type
+///
+/// Value of the device_type field of a DeviceInfoMessage whose source is `SourceType.ble`
+/// (ble_device_type in the FIT Profile)
+public enum BleDeviceType: UInt8 {
+    /// Connected GPS
+    case connectedGps       = 0
+    /// Heart Rate
+    case heartRate          = 1
+    /// Bike Power
+    case bikePower          = 2
+    /// Bike Speed and Cadence
+    case bikeSpeedCadence   = 3
+    /// Bike Speed
+    case bikeSpeed          = 4
+    /// Bike Cadence
+    case bikeCadence        = 5
+    /// Footpod
+    case footpod            = 6
+    /// Bike Trainer
+    case bikeTrainer        = 7
+    /// Invalid
+    case invalid            = 255
+}
+
+extension BleDeviceType: FitFieldCodeable {
+
+    /// Encode Into Data
+    /// - Parameter base: BaseTypeData
+    public func encode(base: BaseTypeData) -> Data? {
+        Data(from: self.rawValue.littleEndian)
+    }
+
+    /// Decode FIT Field
+    ///
+    /// - Parameters:
+    ///   - type: Type of Field
+    ///   - data: Data to Decode
+    ///   - base: BaseTypeData
+    ///   - arch: Endian
+    /// - Returns: Decoded Value
+    public static func decode<T>(type: T.Type, data: Data, base: BaseTypeData, arch: Endian) -> T? {
+        if let value = base.type.decode(type: UInt8.self, data: data, resolution: base.resolution, arch: arch) {
+            return BleDeviceType(rawValue: value) as? T
+        }
+
+        return nil
+    }
+}

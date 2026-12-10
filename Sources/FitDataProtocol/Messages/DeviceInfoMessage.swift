@@ -40,11 +40,34 @@ open class DeviceInfoMessage: FitMessage {
               fieldNumber: 0)
     private(set) public var deviceIndex: DeviceIndex?
     
-    /// Device Type
+    /// Field 1 (device_type) read as an ANT device type
+    ///
+    /// Field 1 is a FIT subfield pair: its meaning depends on `source` (source_type). This storage and
+    /// `storedBleDeviceType` deliberately share the field number; the public `deviceType` and
+    /// `bleDeviceType` pick the one that matches `source`, and the last value written wins.
     @FitField(base: BaseTypeData(type: .uint8, resolution: Resolution(scale: 1.0, offset: 0.0)),
               fieldNumber: 1)
-    private(set) public var deviceType: DeviceType?
+    private var storedAntDeviceType: DeviceType?
+
+    /// Field 1 (device_type) read as a BLE device type
+    @FitField(base: BaseTypeData(type: .uint8, resolution: Resolution(scale: 1.0, offset: 0.0)),
+              fieldNumber: 1)
+    private var storedBleDeviceType: BleDeviceType?
+
+    /// Device Type
+    ///
+    /// ANT device type; nil when `source` is `.ble`, where field 1 holds a `bleDeviceType`
+    public var deviceType: DeviceType? {
+        return source == .ble ? nil : storedAntDeviceType
+    }
     
+    /// BLE Device Type
+    ///
+    /// Only read when `source` is `.ble`, otherwise nil because field 1 then holds an ANT `deviceType`
+    public var bleDeviceType: BleDeviceType? {
+        return source == .ble ? storedBleDeviceType : nil
+    }
+
     /// Manufacturer
     @FitField(base: BaseTypeData(type: .uint16, resolution: Resolution(scale: 1.0, offset: 0.0)),
               fieldNumber: 2)
@@ -105,8 +128,10 @@ open class DeviceInfoMessage: FitMessage {
     private(set) public var transmissionType: TransmissionType?
     
     /// Device Number
+    ///
+    /// ANT device number (ant_device_number, field 21)
     @FitField(base: BaseTypeData(type: .uint16z, resolution: Resolution(scale: 1.0, offset: 0.0)),
-              fieldNumber: 20)
+              fieldNumber: 21)
     private(set) public var deviceNumber: UInt16?
     
     /// ANT Network Type
@@ -135,7 +160,8 @@ open class DeviceInfoMessage: FitMessage {
         self._timeStamp.owner = self
         
         self._deviceIndex.owner = self
-        self._deviceType.owner = self
+        self._storedAntDeviceType.owner = self
+        self._storedBleDeviceType.owner = self
         self._manufacturer.owner = self
         self._serialNumber.owner = self
         self._product.owner = self
@@ -165,6 +191,7 @@ open class DeviceInfoMessage: FitMessage {
                             batteryStatus: BatteryStatus? = nil,
                             deviceNumber: UInt16? = nil,
                             deviceType: DeviceType? = nil,
+                            bleDeviceType: BleDeviceType? = nil,
                             deviceIndex: DeviceIndex? = nil,
                             sensorDescription: String? = nil,
                             bodylocation: BodyLocation? = nil,
@@ -184,7 +211,11 @@ open class DeviceInfoMessage: FitMessage {
         self.batteryVoltage = batteryVoltage
         self.batteryStatus = batteryStatus
         self.deviceNumber = deviceNumber
-        self.deviceType = deviceType
+        self.storedAntDeviceType = deviceType
+        // deviceType and bleDeviceType share field 1, the BLE value is written when both are given
+        if let bleDeviceType = bleDeviceType {
+            self.storedBleDeviceType = bleDeviceType
+        }
         self.deviceIndex = deviceIndex
         self.sensorDescription = sensorDescription
         self.bodylocation = bodylocation

@@ -39,6 +39,17 @@ class FitMessageTests: XCTestCase {
         ("testComponentExpansionSkipsBigEndianMessages", testComponentExpansionSkipsBigEndianMessages),
         ("testComponentExpansionKeepsExistingDistance", testComponentExpansionKeepsExistingDistance),
         ("testDecodingMismatchedTypesReturnsNil", testDecodingMismatchedTypesReturnsNil),
+        ("testSessionTimeInPowerZoneAndBalanceRoundTrip", testSessionTimeInPowerZoneAndBalanceRoundTrip),
+        ("testTimeInZoneArrayLimitsAndEmptyValue", testTimeInZoneArrayLimitsAndEmptyValue),
+        ("testTimeInZoneArrayDecodesInvalidElementsAndEndianness", testTimeInZoneArrayDecodesInvalidElementsAndEndianness),
+        ("testLapTimeInZoneArraysUseDistinctFields", testLapTimeInZoneArraysUseDistinctFields),
+        ("testDeviceInfoBleDeviceTypeRoundTrip", testDeviceInfoBleDeviceTypeRoundTrip),
+        ("testBleDeviceTypeRawValuesMatchProfile", testBleDeviceTypeRawValuesMatchProfile),
+        ("testDeviceInfoDeviceNumberUsesAntDeviceNumberField", testDeviceInfoDeviceNumberUsesAntDeviceNumberField),
+        ("testDeviceInfoAntDeviceTypeStillRoundTrips", testDeviceInfoAntDeviceTypeStillRoundTrips),
+        ("testDeviceInfoDeviceTypeReadFollowsSource", testDeviceInfoDeviceTypeReadFollowsSource),
+        ("testDeviceSettingsBleAutoUploadUsesItsOwnField", testDeviceSettingsBleAutoUploadUsesItsOwnField),
+        ("testMessagesDeclareNoDuplicateFieldNumbers", testMessagesDeclareNoDuplicateFieldNumbers),
     ]
 }
 
@@ -674,5 +685,310 @@ extension FitMessageTests {
         let definition = FieldDefinition(fieldDefinitionNumber: 28,
                                          type: BaseTypeData(type: .uint16, resolution: Resolution(scale: 1.0, offset: 0.0)))
         return RecordMessage(fieldDict: [28: definition], fieldDataDict: [28: Data(from: watts.littleEndian)], architecture: .little)
+    }
+}
+
+// MARK: - Array fields and device_info
+extension FitMessageTests {
+
+    /// Encode messages into a FIT file and decode it again, returning the file bytes with the decoded messages
+    private func encodeAndDecode(_ messages: [FitMessage]) throws -> (data: Data, decoded: [FitMessage]) {
+        let fileId = FileIdMessage(deviceSerialNumber: 1,
+                                   fileCreationDate: FitTime(date: Date(timeIntervalSince1970: 1_700_000_000)),
+                                   manufacturer: Manufacturer.garmin,
+                                   product: 1,
+                                   fileType: FileType.activity)
+        let data = try FitFileEncoder(dataValidityStrategy: .none)
+            .encode(fildIdMessage: fileId, messages: messages)
+            .get()
+
+        var decoded = [FitMessage]()
+        var decoder = FitFileDecoder(crcCheckingStrategy: .throws)
+        try decoder.decode(data: data, messages: FitFileDecoder.defaultMessages) { message in
+            decoded.append(message)
+        }
+        return (data, decoded)
+    }
+
+    private func seconds(_ values: [Measurement<UnitDuration>]?) -> [Double]? {
+        values?.map { $0.converted(to: UnitDuration.seconds).value }
+    }
+
+    private func durations(_ seconds: [Double]) -> [Measurement<UnitDuration>] {
+        seconds.map { Measurement(value: $0, unit: UnitDuration.seconds) }
+    }
+
+    private var messageTime: FitTime {
+        FitTime(date: Date(timeIntervalSince1970: 1_700_000_000))
+    }
+
+    /// Field numbers and declared sizes of the definition a message encodes
+    private func definedFields(_ message: FitMessage) throws -> [(number: UInt8, size: UInt8)] {
+        try message.encodeDefinitionMessage(fileType: nil, dataValidityStrategy: .none)
+            .get()
+            .fieldDefinitions
+            .map { ($0.fieldDefinitionNumber, $0.size) }
+    }
+
+    /// S7: seven power zone times and a right-flagged 50.67 % balance survive an encode and decode
+    func testSessionTimeInPowerZoneAndBalanceRoundTrip() throws {
+        let balance = LeftRightBalance100(percentContribution: 5067, right: true)
+        let session = SessionMessage(timeStamp: messageTime,
+                                     leftRightBalance: balance,
+                                     timeInPowerZone: durations([2, 0, 1, 0, 0, 1, 1]))
+
+        // Seven uint32 values are declared as one 28 byte field 68
+        let fields = try definedFields(session)
+        XCTAssertEqual(fields.filter { $0.number == 68 }.map { $0.size }, [28])
+        XCTAssertEqual(fields.filter { $0.number == 37 }.map { $0.size }, [2])
+
+        let (data, decoded) = try encodeAndDecode([session])
+
+        // Raw payload of field 68 (milliseconds, little endian) is present in the file
+        var expectedPayload = Data()
+        for milliseconds in [2000, 0, 1000, 0, 0, 1000, 1000] as [UInt32] {
+            expectedPayload.append(Data(from: milliseconds.littleEndian))
+        }
+        XCTAssertNotNil(data.range(of: expectedPayload))
+        XCTAssertNotNil(data.range(of: Data([0xCB, 0x93])))
+
+        let decodedSession = try XCTUnwrap(decoded.compactMap { $0 as? SessionMessage }.first)
+        XCTAssertEqual(seconds(decodedSession.timeInPowerZone), [2, 0, 1, 0, 0, 1, 1])
+        let decodedBalance = try XCTUnwrap(decodedSession.leftRightBalance)
+        XCTAssertEqual(decodedBalance.percentContribution, 5067)
+        XCTAssertTrue(decodedBalance.right)
+
+        // The other zone arrays stay absent
+        XCTAssertNil(decodedSession.timeInHrZone)
+        XCTAssertNil(decodedSession.timeInSpeedZone)
+        XCTAssertNil(decodedSession.timeInCadenceZone)
+    }
+
+    /// A one byte field size allows 63 uint32 elements; an empty array writes nothing
+    func testTimeInZoneArrayLimitsAndEmptyValue() throws {
+        XCTAssertNil(SessionMessage(timeInPowerZone: []).timeInPowerZone)
+
+        let single = SessionMessage(timeInPowerZone: durations([90.5]))
+        XCTAssertEqual(seconds(single.timeInPowerZone), [90.5])
+
+        let maximum = SessionMessage(timeInPowerZone: durations(Array(repeating: 1, count: 63)))
+        XCTAssertEqual(maximum.timeInPowerZone?.count, 63)
+        XCTAssertEqual(try definedFields(maximum).first { $0.number == 68 }?.size, 252)
+
+        let overflow = SessionMessage(timeInPowerZone: durations(Array(repeating: 1, count: 64)))
+        XCTAssertNil(overflow.timeInPowerZone)
+
+        // Clearing a written value removes the field again
+        let cleared = SessionMessage(timeInPowerZone: durations([1, 2]))
+        cleared.$timeInPowerZone.wrappedValue = nil
+        XCTAssertNil(cleared.timeInPowerZone)
+        XCTAssertNil(cleared.fieldDataDict[68])
+        XCTAssertNil(cleared.fieldDict[68])
+    }
+
+    /// An invalid element reads as zero so later zones keep their index; all invalid reads nil
+    func testTimeInZoneArrayDecodesInvalidElementsAndEndianness() {
+        let base = BaseTypeData(type: .uint32, resolution: Resolution(scale: 1000.0, offset: 0.0))
+
+        func session(_ payload: Data, architecture: Endian = .little) -> SessionMessage {
+            SessionMessage(fieldDict: [68: FieldDefinition(fieldDefinitionNumber: 68, size: UInt8(payload.count), type: base)],
+                           fieldDataDict: [68: payload],
+                           architecture: architecture)
+        }
+
+        var withInvalid = Data(from: UInt32.max)
+        withInvalid.append(Data(from: UInt32(1500).littleEndian))
+        XCTAssertEqual(seconds(session(withInvalid).timeInPowerZone), [0, 1.5])
+
+        var allInvalid = Data(from: UInt32.max)
+        allInvalid.append(Data(from: UInt32.max))
+        XCTAssertNil(session(allInvalid).timeInPowerZone)
+
+        var bigEndian = Data(from: UInt32(2500).bigEndian)
+        bigEndian.append(Data(from: UInt32(500).bigEndian))
+        XCTAssertEqual(seconds(session(bigEndian, architecture: .big).timeInPowerZone), [2.5, 0.5])
+    }
+
+    /// Lap zone arrays are separate fields (57 hr, 58 speed, 59 cadence, 60 power) and do not collide with 32 / 33
+    func testLapTimeInZoneArraysUseDistinctFields() throws {
+        let lap = LapMessage(timeStamp: messageTime,
+                             lengths: 12,
+                             normalizedPower: Measurement(value: 210, unit: UnitPower.watts))
+        lap.$timeInHrZone.wrappedValue = durations([600, 300.5, 0])
+        lap.$timeInCadenceZone.wrappedValue = durations([1])
+        lap.$timeInPowerZone.wrappedValue = durations([3, 4, 5, 6])
+
+        let numbers = try definedFields(lap).map { $0.number }
+        XCTAssertEqual(Set(numbers).count, numbers.count)
+        for expected: UInt8 in [32, 33, 57, 59, 60] {
+            XCTAssertTrue(numbers.contains(expected), "missing field \(expected)")
+        }
+        XCTAssertEqual(try definedFields(lap).first { $0.number == 60 }?.size, 16)
+
+        let decodedLap = try XCTUnwrap(encodeAndDecode([lap]).decoded.compactMap { $0 as? LapMessage }.first)
+        XCTAssertEqual(seconds(decodedLap.timeInHrZone), [600, 300.5, 0])
+        XCTAssertEqual(seconds(decodedLap.timeInCadenceZone), [1])
+        XCTAssertEqual(seconds(decodedLap.timeInPowerZone), [3, 4, 5, 6])
+        XCTAssertNil(decodedLap.timeInSpeedZone)
+        XCTAssertEqual(decodedLap.lengths?.value, 12)
+        XCTAssertEqual(decodedLap.normalizedPower?.converted(to: UnitPower.watts).value, 210)
+    }
+
+    /// S10: BLE source with a bike_power device type writes field 1 = 2, field 25 = 3 and field 27 = the name
+    func testDeviceInfoBleDeviceTypeRoundTrip() throws {
+        let device = DeviceInfoMessage(timeStamp: messageTime,
+                                       productName: "Assioma DUO",
+                                       bleDeviceType: .bikePower,
+                                       deviceIndex: DeviceIndex(index: 1),
+                                       source: .ble)
+
+        let numbers = try definedFields(device).map { $0.number }
+        XCTAssertEqual(numbers.sorted(), [0, 1, 25, 27, 253])
+        XCTAssertEqual(Set(numbers).count, numbers.count)
+
+        let decodedDevice = try XCTUnwrap(encodeAndDecode([device]).decoded.compactMap { $0 as? DeviceInfoMessage }.first)
+        XCTAssertEqual(decodedDevice.fieldDataDict[1], Data([2]))
+        XCTAssertEqual(decodedDevice.fieldDataDict[25], Data([3]))
+        XCTAssertEqual(decodedDevice.fieldDataDict[27], Data("Assioma DUO".utf8) + Data([0]))
+        XCTAssertEqual(decodedDevice.bleDeviceType, .bikePower)
+        XCTAssertEqual(decodedDevice.source, .ble)
+        XCTAssertEqual(decodedDevice.productName, "Assioma DUO")
+        XCTAssertEqual(decodedDevice.deviceIndex?.index, 1)
+    }
+
+    /// ble_device_type values of the FIT Profile (Garmin FIT Swift SDK BleDeviceType)
+    func testBleDeviceTypeRawValuesMatchProfile() {
+        let expected: [(BleDeviceType, UInt8)] = [
+            (.connectedGps, 0), (.heartRate, 1), (.bikePower, 2), (.bikeSpeedCadence, 3),
+            (.bikeSpeed, 4), (.bikeCadence, 5), (.footpod, 6), (.bikeTrainer, 7),
+        ]
+        for (type, raw) in expected {
+            XCTAssertEqual(type.rawValue, raw)
+            let device = DeviceInfoMessage(bleDeviceType: type, source: .ble)
+            XCTAssertEqual(device.fieldDataDict[1], Data([raw]))
+            XCTAssertEqual(device.bleDeviceType, type)
+        }
+    }
+
+    /// ant_device_number is field 21 and no longer overwrites ant_transmission_type (field 20)
+    func testDeviceInfoDeviceNumberUsesAntDeviceNumberField() throws {
+        let device = DeviceInfoMessage(timeStamp: messageTime,
+                                       deviceNumber: 0x1234,
+                                       transmissionType: TransmissionType(0x05))
+
+        let fields = try definedFields(device)
+        XCTAssertEqual(Set(fields.map { $0.number }).count, fields.count)
+        XCTAssertEqual(fields.filter { $0.number == 20 }.map { $0.size }, [1])
+        XCTAssertEqual(fields.filter { $0.number == 21 }.map { $0.size }, [2])
+
+        let decodedDevice = try XCTUnwrap(encodeAndDecode([device]).decoded.compactMap { $0 as? DeviceInfoMessage }.first)
+        XCTAssertEqual(decodedDevice.fieldDataDict[21], Data(from: UInt16(0x1234).littleEndian))
+        XCTAssertEqual(decodedDevice.fieldDataDict[20], Data([0x05]))
+        XCTAssertEqual(decodedDevice.deviceNumber, 0x1234)
+        XCTAssertEqual(decodedDevice.transmissionType, TransmissionType(0x05))
+    }
+
+    /// The ANT+ device type keeps writing field 1; when both types are given the BLE one is written
+    func testDeviceInfoAntDeviceTypeStillRoundTrips() throws {
+        let ant = DeviceInfoMessage(timeStamp: messageTime, deviceType: .heartRate, source: .antPlus)
+        let decodedAnt = try XCTUnwrap(encodeAndDecode([ant]).decoded.compactMap { $0 as? DeviceInfoMessage }.first)
+        XCTAssertEqual(decodedAnt.fieldDataDict[1], Data([120]))
+        XCTAssertEqual(decodedAnt.deviceType, .heartRate)
+        XCTAssertEqual(decodedAnt.source, .antPlus)
+
+        let both = DeviceInfoMessage(deviceType: .heartRate, bleDeviceType: .bikePower, source: .ble)
+        XCTAssertEqual(both.fieldDataDict[1], Data([2]))
+    }
+
+    /// Field 1 is read by `source`: BLE reads `bleDeviceType` only, every other source reads `deviceType` only
+    func testDeviceInfoDeviceTypeReadFollowsSource() throws {
+        let uint8 = BaseTypeData(type: .uint8, resolution: Resolution(scale: 1.0, offset: 0.0))
+
+        func decodedMessage(deviceType: UInt8, source: UInt8?) -> DeviceInfoMessage {
+            var fieldDict = [UInt8: FieldDefinition]()
+            var fieldDataDict = [UInt8: Data]()
+            fieldDict[1] = FieldDefinition(fieldDefinitionNumber: 1, type: uint8)
+            fieldDataDict[1] = Data([deviceType])
+            if let source = source {
+                fieldDict[25] = FieldDefinition(fieldDefinitionNumber: 25, type: uint8)
+                fieldDataDict[25] = Data([source])
+            }
+            return DeviceInfoMessage(fieldDict: fieldDict, fieldDataDict: fieldDataDict, architecture: .little)
+        }
+
+        // BLE source, field 1 = 1: a heart rate sensor, never the ANT sync type that raw value 1 means
+        let ble = decodedMessage(deviceType: 1, source: 3)
+        XCTAssertEqual(ble.source, .ble)
+        XCTAssertEqual(ble.bleDeviceType, .heartRate)
+        XCTAssertNil(ble.deviceType)
+
+        // ANT+ source keeps the ANT device type and has no BLE device type
+        let antPlus = decodedMessage(deviceType: 120, source: 1)
+        XCTAssertEqual(antPlus.deviceType, .heartRate)
+        XCTAssertNil(antPlus.bleDeviceType)
+
+        // Raw value 1 means ANT sync under an ANT+ source, and is not read as a BLE heart rate there
+        let sync = decodedMessage(deviceType: 1, source: 1)
+        XCTAssertEqual(sync.deviceType, .sync)
+        XCTAssertNil(sync.bleDeviceType)
+
+        // No source: the original ANT reading stays
+        let noSource = decodedMessage(deviceType: 120, source: nil)
+        XCTAssertEqual(noSource.deviceType, .heartRate)
+        XCTAssertNil(noSource.bleDeviceType)
+
+        // Same through an encoded file
+        let encoded = [DeviceInfoMessage(timeStamp: messageTime, bleDeviceType: .heartRate, source: .ble),
+                       DeviceInfoMessage(timeStamp: messageTime, deviceType: .heartRate, source: .antPlus)]
+        let devices = try encodeAndDecode(encoded).decoded.compactMap { $0 as? DeviceInfoMessage }
+        XCTAssertEqual(devices.count, 2)
+        XCTAssertEqual(devices[0].bleDeviceType, .heartRate)
+        XCTAssertNil(devices[0].deviceType)
+        XCTAssertEqual(devices[1].deviceType, .heartRate)
+        XCTAssertNil(devices[1].bleDeviceType)
+    }
+
+    /// ble_auto_upload_enabled is field 86, no longer sharing field 80 with lactate_threshold_autodetect_enabled
+    func testDeviceSettingsBleAutoUploadUsesItsOwnField() throws {
+        let settings = DeviceSettingsMessage(lactateThresholdAutodetectEnabled: true, bleAutoUploadEnabled: false)
+
+        let fields = try definedFields(settings)
+        XCTAssertEqual(Set(fields.map { $0.number }).count, fields.count)
+        XCTAssertEqual(fields.map { $0.number }.sorted(), [80, 86])
+
+        let decodedSettings = try XCTUnwrap(encodeAndDecode([settings]).decoded.compactMap { $0 as? DeviceSettingsMessage }.first)
+        XCTAssertEqual(decodedSettings.fieldDataDict[80], Data([1]))
+        XCTAssertEqual(decodedSettings.fieldDataDict[86], Data([0]))
+        XCTAssertEqual(decodedSettings.lactateThresholdAutodetectEnabled, true)
+        XCTAssertEqual(decodedSettings.bleAutoUploadEnabled, false)
+    }
+
+    /// No message declares two properties on one field number, except FIT subfield pairs kept on purpose
+    func testMessagesDeclareNoDuplicateFieldNumbers() {
+        // DeviceInfoMessage field 1 (device_type) holds an ANT or a BLE device type depending on source_type
+        let subfieldPairs: [String: Set<UInt8>] = ["DeviceInfoMessage": [1]]
+
+        var observedPairs = [String: Set<UInt8>]()
+        var wrapperCount = 0
+        for type in FitFileDecoder.defaultMessages {
+            let name = String(describing: type)
+            var labelsByNumber = [UInt8: [String]]()
+            for child in Mirror(reflecting: type.init()).children {
+                guard let wrapper = child.value as? any FieldWrapper else { continue }
+                labelsByNumber[wrapper.fieldNumber, default: []].append(child.label ?? "?")
+                wrapperCount += 1
+            }
+            for (number, labels) in labelsByNumber where labels.count > 1 {
+                if subfieldPairs[name]?.contains(number) == true {
+                    observedPairs[name, default: []].insert(number)
+                } else {
+                    XCTFail("\(name) declares field \(number) more than once: \(labels.sorted())")
+                }
+            }
+        }
+
+        // The reflection saw the declarations, and every allowed pair still exists
+        XCTAssertGreaterThan(wrapperCount, 500)
+        XCTAssertEqual(observedPairs, subfieldPairs)
     }
 }

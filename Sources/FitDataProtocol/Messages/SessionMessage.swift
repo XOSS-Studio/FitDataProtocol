@@ -485,28 +485,36 @@ open class SessionMessage: FitMessage {
     private(set) public var minimumHeartRate: Measurement<UnitCadence>?
     
     /// Time in HeartRate Zone
-    @FitFieldDimension(base: BaseTypeData(type: .uint32, resolution: Resolution(scale: 1000.0, offset: 0.0)),
-                       fieldNumber: 65,
-                       unit: UnitDuration.seconds)
-    private(set) public var timeInHrZone: Measurement<UnitDuration>?
+    ///
+    /// One element per heart rate zone, in zone order
+    @FitFieldDimensionArray(base: BaseTypeData(type: .uint32, resolution: Resolution(scale: 1000.0, offset: 0.0)),
+                            fieldNumber: 65,
+                            unit: UnitDuration.seconds)
+    private(set) public var timeInHrZone: [Measurement<UnitDuration>]?
     
     /// Time in Speed Zone
-    @FitFieldDimension(base: BaseTypeData(type: .uint32, resolution: Resolution(scale: 1000.0, offset: 0.0)),
-                       fieldNumber: 66,
-                       unit: UnitDuration.seconds)
-    private(set) public var timeInSpeedZone: Measurement<UnitDuration>?
+    ///
+    /// One element per speed zone, in zone order
+    @FitFieldDimensionArray(base: BaseTypeData(type: .uint32, resolution: Resolution(scale: 1000.0, offset: 0.0)),
+                            fieldNumber: 66,
+                            unit: UnitDuration.seconds)
+    private(set) public var timeInSpeedZone: [Measurement<UnitDuration>]?
     
     /// Time in Cadence Zone
-    @FitFieldDimension(base: BaseTypeData(type: .uint32, resolution: Resolution(scale: 1000.0, offset: 0.0)),
-                       fieldNumber: 67,
-                       unit: UnitDuration.seconds)
-    private(set) public var timeInCadenceZone: Measurement<UnitDuration>?
+    ///
+    /// One element per cadence zone, in zone order
+    @FitFieldDimensionArray(base: BaseTypeData(type: .uint32, resolution: Resolution(scale: 1000.0, offset: 0.0)),
+                            fieldNumber: 67,
+                            unit: UnitDuration.seconds)
+    private(set) public var timeInCadenceZone: [Measurement<UnitDuration>]?
     
     /// Time in Power Zone
-    @FitFieldDimension(base: BaseTypeData(type: .uint32, resolution: Resolution(scale: 1000.0, offset: 0.0)),
-                       fieldNumber: 68,
-                       unit: UnitDuration.seconds)
-    private(set) public var timeInPowerZone: Measurement<UnitDuration>?
+    ///
+    /// One element per power zone, in zone order
+    @FitFieldDimensionArray(base: BaseTypeData(type: .uint32, resolution: Resolution(scale: 1000.0, offset: 0.0)),
+                            fieldNumber: 68,
+                            unit: UnitDuration.seconds)
+    private(set) public var timeInPowerZone: [Measurement<UnitDuration>]?
     
     /// Average Lap Time
     @FitFieldDimension(base: BaseTypeData(type: .uint32, resolution: Resolution(scale: 1000.0, offset: 0.0)),
@@ -982,6 +990,7 @@ open class SessionMessage: FitMessage {
                             normalizedPower: Measurement<UnitPower>? = nil,
                             trainingStressScore: Measurement<UnitCount>? = nil,
                             intensityFactor: Measurement<UnitCount>? = nil,
+                            leftRightBalance: LeftRightBalance100? = nil,
                             averageStrokeDistance: Measurement<UnitLength>? = nil,
                             swimStroke: SwimStroke? = nil,
                             poolLength: Measurement<UnitLength>? = nil,
@@ -1005,6 +1014,7 @@ open class SessionMessage: FitMessage {
                             maximumPositiveVerticalSpeed: Measurement<UnitSpeed>? = nil,
                             maximumNegitiveVerticalSpeed: Measurement<UnitSpeed>? = nil,
                             minimumHeartRate: UInt8? = nil,
+                            timeInPowerZone: [Measurement<UnitDuration>]? = nil,
                             averageLapTime: Measurement<UnitDuration>? = nil,
                             bestLapIndex: UInt16? = nil,
                             minimumAltitude: Measurement<UnitLength>? = nil,
@@ -1084,6 +1094,7 @@ open class SessionMessage: FitMessage {
         self.normalizedPower = normalizedPower
         self.trainingStressScore = trainingStressScore
         self.intensityFactor = intensityFactor
+        self.leftRightBalance = leftRightBalance
         self.averageStrokeDistance = averageStrokeDistance
         self.swimStroke = swimStroke
         self.poolLength = poolLength
@@ -1115,6 +1126,7 @@ open class SessionMessage: FitMessage {
             self.minimumHeartRate = Measurement(value: Double(hr), unit: self.$minimumHeartRate.unitType)
         }
         
+        self.timeInPowerZone = timeInPowerZone
         self.averageLapTime = averageLapTime
         self.bestLapIndex = bestLapIndex
         self.minimumAltitude = minimumAltitude
